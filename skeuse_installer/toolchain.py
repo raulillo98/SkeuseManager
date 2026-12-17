@@ -89,6 +89,8 @@ def _platform_key():
         return "macosx.tar.gz"
     if core.IS_LINUX:
         return f"linux-{core.machine()}.tar.gz"
+    if core.IS_WINDOWS:
+        raise StepError("turdus_merula does not publish a supported Windows build. Use macOS or Linux for phone operations.")
     raise StepError("Skeuse Manager supports macOS and Linux only.")
 
 

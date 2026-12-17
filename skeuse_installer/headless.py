@@ -1,5 +1,6 @@
 # Skeuse Manager - build the IPSW without the GUI or a phone (used to test a release): python3 skeuse_installer.py --build-only
 import threading
+import sys
 
 from . import build, core, toolchain
 
@@ -7,6 +8,11 @@ from . import build, core, toolchain
 def build_only():
     cancel = threading.Event()
     log = lambda s: print(s, flush=True)
+
+    ok, reason = build.can_build()
+    if not ok:
+        print(reason, file=sys.stderr)
+        return 1
 
     def prog(label):
         last = [-1]

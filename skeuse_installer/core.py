@@ -17,9 +17,20 @@ import urllib.request
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+IS_WINDOWS = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+
 
 def _data_dir():
-    d = os.path.join(APP_DIR, "data")
+    configured = os.environ.get("SKEUSE_DATA_DIR")
+    if configured:
+        d = os.path.abspath(os.path.expanduser(configured))
+    elif IS_WINDOWS:
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        d = os.path.join(local, "Skeuse Manager")
+    else:
+        d = os.path.join(APP_DIR, "data")
     try:
         os.makedirs(d, exist_ok=True)
         t = os.path.join(d, ".w")
@@ -45,16 +56,25 @@ for _d in (IPSW_DIR, TOOLS_DIR, RECORDS_DIR, LOG_DIR):
 if os.path.isdir(PYLIB) and PYLIB not in sys.path:
     sys.path.insert(0, PYLIB)
 
-IS_MAC = sys.platform == "darwin"
-IS_LINUX = sys.platform.startswith("linux")
-
-
 class Cancelled(Exception):
     pass
 
 
 class StepError(Exception):
     """A failure with a message that is safe to show a non-technical user."""
+
+
+WINDOWS_USB_LIMIT = (
+    "Native Windows can open the Skeuse Manager interface. iPhone DFU restore and tethered-boot operations need a host toolchain that is unavailable on Windows. "
+    "The required turdus_merula and Legacy iOS Kit flows do not provide a supported native Windows build. "
+    "Use macOS or Linux for phone operations. The README describes an experimental WSL2/USB-IP option; "
+    "it is not verified for this device or restore flow."
+)
+
+
+def require_tethered_usb_support():
+    if IS_WINDOWS:
+        raise StepError(WINDOWS_USB_LIMIT)
 
 
 # ---------------------------------------------------------------- state
@@ -113,6 +133,7 @@ def hash_file(path, algo, progress=None, cancel=None):
 
 def download(url, dest, algo=None, digest=None, progress=None, cancel=None, retries=6):
     """Resumable download to dest. progress(done, total, bytes_per_sec). Verifies digest if given."""
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
     if os.path.exists(dest) and digest:
         if hash_file(dest, algo, cancel=cancel) == digest:
             return dest
@@ -161,14 +182,31 @@ def download(url, dest, algo=None, digest=None, progress=None, cancel=None, retr
 
 
 def safe_extract_tar_obj(t, dest):
-    base = os.path.realpath(dest)
+    os.makedirs(dest, exist_ok=True)
+    base = os.path.realpath(os.path.abspath(dest))
+
+    def inside(path):
+        try:
+            return os.path.normcase(os.path.commonpath((base, path))) == os.path.normcase(base)
+        except ValueError:  # different Windows drives or malformed UNC path
+            return False
+
     for m in t.getmembers():
-        tgt = os.path.realpath(os.path.join(dest, m.name))
-        if tgt != base and not tgt.startswith(base + os.sep):
+        drive, _ = os.path.splitdrive(m.name)
+        if drive or os.path.isabs(m.name) or m.name.startswith(("/", "\\\\")):
             raise StepError("Archive contains an unsafe path.")
-        if m.issym() or m.islnk():
+        member_path = m.name.replace("\\", os.sep) if IS_WINDOWS else m.name
+        tgt = os.path.realpath(os.path.join(base, member_path))
+        if not inside(tgt):
+            raise StepError("Archive contains an unsafe path.")
+        if m.issym():
             link = os.path.realpath(os.path.join(os.path.dirname(tgt), m.linkname))
-            if not link.startswith(base + os.sep):
+            if not inside(link):
+                raise StepError("Archive contains an unsafe link.")
+        elif m.islnk():
+            link_path = m.linkname.replace("\\", os.sep) if IS_WINDOWS else m.linkname
+            link = os.path.realpath(os.path.join(base, link_path))
+            if not inside(link):
                 raise StepError("Archive contains an unsafe link.")
         if m.isdev():
             raise StepError("Archive contains a device file.")
@@ -252,63 +290,151 @@ def normal_ios_version():
 
 # ---------------------------------------------------------------- processes
 class Proc:
-    """Run a command on a pty so tools print live (they buffer on plain pipes). Cancellable."""
+    """Run a command with live output and cancellation on POSIX and Windows."""
 
     def __init__(self, cmd, cwd=None, env=None, on_line=None, cancel=None):
-        import pty
         self.cmd, self.on_line, self.cancel = cmd, on_line, cancel
-        m, s = pty.openpty()
-        self.p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=s, stdout=s, stderr=s, start_new_session=True, close_fds=True)
-        os.close(s)
-        self.m = m
         self.lines = []
+        self.windows = os.name == "nt"
+        if self.windows:
+            self.p = subprocess.Popen(
+                cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, bufsize=0, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                close_fds=True,
+            )
+            self.m = None
+        else:
+            import pty
+            m, s = pty.openpty()
+            self.p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=s, stdout=s, stderr=s,
+                                      start_new_session=True, close_fds=True)
+            os.close(s)
+            self.m = m
 
     def send(self, text):
-        os.write(self.m, text.encode())
+        data = text.encode()
+        if self.windows:
+            if self.p.stdin is None or self.p.poll() is not None:
+                return
+            try:
+                self.p.stdin.write(data)
+                self.p.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+        else:
+            os.write(self.m, data)
 
     def wait(self, timeout=None, watch=None, prompt_cb=None):
         """Pump output until exit. watch(line) may call self.send()."""
+        if self.windows:
+            return self._wait_windows(timeout, watch, prompt_cb)
         buf = b""
         t0 = time.time()
         seen, idle = None, time.time()
-        while True:
-            if self.cancel and self.cancel.is_set():
-                self.kill()
-                raise Cancelled()
-            if timeout and time.time() - t0 > timeout:
-                self.kill()
-                raise StepError("A tool took too long and was stopped.")
-            r, _, _ = select.select([self.m], [], [], 0.2)
-            if r:
-                try:
-                    data = os.read(self.m, 65536)
-                except OSError:
-                    data = b""
-                if not data:
-                    if self.p.poll() is not None:
-                        break
-                    time.sleep(0.05)
-                    continue
-                buf += data
-                parts = re.split(rb"[\r\n]+", buf)
-                buf = parts.pop()
-                for ln in parts:
-                    self._line(ln, watch)
-            elif self.p.poll() is not None:
-                break
-            if prompt_cb and buf.strip():  # a prompt has no newline: act when output goes quiet
-                if buf != seen:
-                    seen, idle = buf, time.time()
-                elif time.time() - idle > 1.2:
-                    prompt_cb(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.decode("utf-8", "replace")).strip())
-                    buf, seen = b"", None
-        if buf.strip():
-            self._line(buf, watch)
         try:
-            os.close(self.m)
-        except OSError:
-            pass
-        return self.p.wait()
+            while True:
+                if self.cancel and self.cancel.is_set():
+                    self.kill()
+                    raise Cancelled()
+                if timeout and time.time() - t0 > timeout:
+                    self.kill()
+                    raise StepError("A tool took too long and was stopped.")
+                r, _, _ = select.select([self.m], [], [], 0.2)
+                if r:
+                    try:
+                        data = os.read(self.m, 65536)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        if self.p.poll() is not None:
+                            break
+                        time.sleep(0.05)
+                        continue
+                    buf += data
+                    parts = re.split(rb"[\r\n]+", buf)
+                    buf = parts.pop()
+                    for ln in parts:
+                        self._line(ln, watch)
+                elif self.p.poll() is not None:
+                    break
+                if prompt_cb and buf.strip():  # a prompt has no newline: act when output goes quiet
+                    if buf != seen:
+                        seen, idle = buf, time.time()
+                    elif time.time() - idle > 1.2:
+                        prompt_cb(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.decode("utf-8", "replace")).strip())
+                        buf, seen = b"", None
+            if buf.strip():
+                self._line(buf, watch)
+            return self.p.wait()
+        finally:
+            try:
+                os.close(self.m)
+            except OSError:
+                pass
+
+    def _wait_windows(self, timeout, watch, prompt_cb):
+        """Read redirected pipes on a helper thread; select() does not support Windows pipes."""
+        import queue
+        import threading
+
+        output = queue.Queue()
+        ended = object()
+
+        def reader():
+            try:
+                while True:
+                    chunk = self.p.stdout.read(4096)
+                    if not chunk:
+                        break
+                    output.put(chunk)
+            except OSError:
+                pass
+            finally:
+                output.put(ended)
+
+        threading.Thread(target=reader, daemon=True).start()
+        buf = b""
+        t0 = time.time()
+        seen, idle = None, time.time()
+        stream_ended = False
+        try:
+            while True:
+                if self.cancel and self.cancel.is_set():
+                    self.kill()
+                    raise Cancelled()
+                if timeout and time.time() - t0 > timeout:
+                    self.kill()
+                    raise StepError("A tool took too long and was stopped.")
+                try:
+                    chunk = output.get(timeout=0.2)
+                except queue.Empty:
+                    chunk = None
+                if chunk is ended:
+                    stream_ended = True
+                elif chunk:
+                    buf += chunk
+                    parts = re.split(rb"[\r\n]+", buf)
+                    buf = parts.pop()
+                    for line in parts:
+                        self._line(line, watch)
+                if prompt_cb and buf.strip():
+                    if buf != seen:
+                        seen, idle = buf, time.time()
+                    elif time.time() - idle > 1.2:
+                        prompt_cb(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.decode("utf-8", "replace")).strip())
+                        buf, seen = b"", None
+                if stream_ended and self.p.poll() is not None:
+                    break
+            if buf.strip():
+                self._line(buf, watch)
+            return self.p.wait()
+        finally:
+            for stream in (self.p.stdin, self.p.stdout):
+                if stream:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     def _line(self, raw, watch):
         s = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw.decode("utf-8", "replace")).strip()
@@ -322,10 +448,37 @@ class Proc:
 
     def kill(self):
         import signal
+        if self.windows:
+            if self.p.poll() is not None:
+                return
+            try:
+                self.p.send_signal(signal.CTRL_BREAK_EVENT)
+                self.p.wait(timeout=0.5)
+                return
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+            try:
+                self.p.terminate()
+                self.p.wait(timeout=0.5)
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            try:
+                subprocess.run(["taskkill.exe", "/PID", str(self.p.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if self.p.poll() is None:
+                try:
+                    self.p.kill()
+                except OSError:
+                    pass
+            return
         try:
             os.killpg(self.p.pid, signal.SIGTERM)
             time.sleep(0.5)
-            os.killpg(self.p.pid, signal.SIGKILL)
+            if self.p.poll() is None:
+                os.killpg(self.p.pid, signal.SIGKILL)
         except (OSError, ProcessLookupError):
             pass
 

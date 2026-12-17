@@ -104,6 +104,7 @@ class Ramdisk:
 
     def boot(self, restorer):
         """Pwned DFU -> SSH ramdisk running; returns when root@127.0.0.1:6414 answers."""
+        core.require_tethered_usb_support()
         c = self.c
         missing = [cmd for cmd in NEED_CMDS if not core.which(cmd)]
         if missing:

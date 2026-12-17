@@ -17,7 +17,8 @@ SIDE_INK, SIDE_MUTED = "#f2f4fa", "#8b92a8"
 
 
 def _font(size, weight="normal"):
-    return ("Helvetica Neue" if core.IS_MAC else "DejaVu Sans", size, weight)
+    family = "Helvetica Neue" if core.IS_MAC else "Segoe UI" if core.IS_WINDOWS else "DejaVu Sans"
+    return (family, size, weight)
 
 
 class Dialog(tk.Toplevel):
@@ -199,8 +200,9 @@ class App(tk.Tk):
         self._hidden = []
         self._hide_main()
         self.bind("<Escape>", lambda e: self._close_settings() if self.settings.winfo_ismapped() else None)
-        self.after(1500, self._auto_update)
-        if os.environ.get("SKEUSE_AUTOSTART") and self.state.get("installed") is None:
+        if not core.IS_WINDOWS:
+            self.after(1500, self._auto_update)
+        if os.environ.get("SKEUSE_AUTOSTART") and not core.IS_WINDOWS and self.state.get("installed") is None:
             self._choose_ios("6")
             self.after(800, self._start)
 
@@ -260,7 +262,8 @@ class App(tk.Tk):
         self.det_btn = tk.Label(foot, text="Show details ▸", font=_font(11), bg=BG, fg=MUTED, cursor="hand2", anchor="w")
         self.det_btn.pack(fill="x", padx=36, pady=(14, 4))
         self.det_btn.bind("<Button-1>", lambda e: self._toggle_details())
-        self.details = tk.Text(foot, height=7, font=("Menlo" if core.IS_MAC else "DejaVu Sans Mono", 10), bg="#14161d",
+        mono = "Menlo" if core.IS_MAC else "Cascadia Mono" if core.IS_WINDOWS else "DejaVu Sans Mono"
+        self.details = tk.Text(foot, height=7, font=(mono, 10), bg="#14161d",
                                fg="#cdd3e4", relief="flat", padx=10, pady=8, state="disabled", wrap="word",
                                cursor="arrow", insertwidth=0, takefocus=0)
         self.details_open = False
@@ -310,6 +313,15 @@ class App(tk.Tk):
     def _build_picker(self):
         pg = self.picker = self._full_page()
         self._top_bar(pg, "Settings", self._show_settings)
+        self.platform_notice = None
+        if core.IS_WINDOWS:
+            self.platform_notice = tk.Frame(pg, bg="#fff1dc", padx=16, pady=10)
+            self.platform_notice.pack(fill="x", padx=40, pady=(18, 0))
+            tk.Label(
+                self.platform_notice,
+                text="Windows 11: the manager interface opens natively, and this build cannot restore or boot an iPhone. Setup on a supported Mac or Linux computer erases the phone's data. WSL2 USB access is experimental; see the Windows notes.",
+                font=_font(11), bg="#fff1dc", fg=INK, anchor="w", justify="left", wraplength=820,
+            ).pack(fill="x")
         self.banner = tk.Frame(pg, bg="#e8f0fe", padx=16, pady=10)
         self.banner_lbl = tk.Label(self.banner, text="", font=_font(12), bg="#e8f0fe", fg=INK, anchor="w")
         self.banner_lbl.pack(side="left")
@@ -321,8 +333,9 @@ class App(tk.Tk):
         row = self._picker_row = tk.Frame(pg, bg=BG)
         row.pack(fill="x", padx=40)
         self._ios_imgs = {}
-        self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", True)
-        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.", "ios7.png", True)
+        can_select_ios = not core.IS_WINDOWS
+        self._ios6_card = self._ios_card(row, "6", "iOS 6.1.4", "The classic look, on today's hardware.", "ios6.png", can_select_ios)
+        self._ios7_card = self._ios_card(row, "7", "iOS 7.1.2", "The flat redesign. Experimental beta with GPU, Wi-Fi, Camera, Maps & Safari.", "ios7.png", can_select_ios)
         self._more_lbl = tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
                                   justify="left")
         self._refresh_picker()
@@ -348,7 +361,8 @@ class App(tk.Tk):
         tk.Label(txt, text=title, font=_font(20, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
         tk.Label(txt, text="iPhone SE (1st generation)", font=_font(12), bg=CARD, fg=MUTED, anchor="w").pack(fill="x")
         tk.Label(txt, text=blurb, font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=200).pack(fill="x", pady=(10, 0))
-        btn = ttk.Button(txt, text="Select" if enabled else "Coming soon", style="Accent.TButton",
+        unavailable = "Unavailable on Windows" if core.IS_WINDOWS else "Coming soon"
+        btn = ttk.Button(txt, text="Select" if enabled else unavailable, style="Accent.TButton",
                          command=(lambda: self._choose_ios(ver)) if enabled else None, state="normal" if enabled else "disabled")
         btn.pack(anchor="w", pady=(18, 0))
         if enabled:
@@ -479,13 +493,17 @@ class App(tk.Tk):
         rel_txt = f"Skeuse Manager {updater.VERSION}" + (f"  ·  Phone: Skeuse {inst_rel}" if inst_rel else "")
         self.ver_lbl = tk.Label(u, text=rel_txt, font=_font(12), bg=CARD, fg=MUTED, anchor="w")
         self.ver_lbl.pack(fill="x")
-        check(u, "auto_update", "Check for updates when Skeuse Manager starts", True)
-        check(u, "auto_install", "Install updates automatically", True)
-        r = tk.Frame(u, bg=CARD)
-        r.pack(fill="x", pady=(8, 0))
-        ttk.Button(r, text="Check now", style="Quiet.TButton", command=self._check_now).pack(side="left")
-        self.upd_lbl = tk.Label(r, text="", font=_font(12), bg=CARD, fg=MUTED)
-        self.upd_lbl.pack(side="left", padx=12)
+        if core.IS_WINDOWS:
+            tk.Label(u, text="Windows source ZIP updates are manual. Rebuild or download a Windows ZIP to update this preview.",
+                     font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=760).pack(fill="x", pady=(8, 0))
+        else:
+            check(u, "auto_update", "Check for updates when Skeuse Manager starts", True)
+            check(u, "auto_install", "Install updates automatically", True)
+            r = tk.Frame(u, bg=CARD)
+            r.pack(fill="x", pady=(8, 0))
+            ttk.Button(r, text="Check now", style="Quiet.TButton", command=self._check_now).pack(side="left")
+            self.upd_lbl = tk.Label(r, text="", font=_font(12), bg=CARD, fg=MUTED)
+            self.upd_lbl.pack(side="left", padx=12)
 
         a = section("Apps")
         self.veteris_default = check(a, "veteris", "Install Veteris (an App Store workaround) during setup", True)
@@ -505,18 +523,24 @@ class App(tk.Tk):
         ttk.Button(r, text="Open logs", style="Quiet.TButton", command=lambda: self._open(core.LOG_DIR)).pack(side="left", padx=10)
 
         dbg = section("Debug")
-        tk.Label(dbg, text="Guides you into DFU mode, boots the SSH ramdisk (read-only), checks NVRAM, SEP, and crash logs, "
-                          "and saves everything into one file to share on GitHub.",
+        debug_text = ("DFU and SSH ramdisk diagnostics require the macOS/Linux USB toolchain." if core.IS_WINDOWS else
+                      "Guides you into DFU mode, boots the SSH ramdisk (read-only), checks NVRAM, SEP, and crash logs, "
+                      "and saves everything into one file to share on GitHub.")
+        tk.Label(dbg, text=debug_text,
                  font=_font(11), bg=CARD, fg=MUTED, anchor="w", justify="left", wraplength=780).pack(fill="x")
         r = tk.Frame(dbg, bg=CARD)
         r.pack(fill="x", pady=(8, 0))
-        ttk.Button(r, text="Collect debug report", style="Quiet.TButton", command=self._collect_debug).pack(side="left")
+        ttk.Button(r, text="Collect debug report", style="Quiet.TButton", command=self._collect_debug,
+                   state="disabled" if core.IS_WINDOWS else "normal").pack(side="left")
         self.settings.place_forget()
 
     def _open(self, path):
         import subprocess
         os.makedirs(path, exist_ok=True)
-        subprocess.Popen(["open" if core.IS_MAC else "xdg-open", path])
+        if core.IS_WINDOWS:
+            os.startfile(path)
+        else:
+            subprocess.Popen(["open" if core.IS_MAC else "xdg-open", path])
 
     def _show_settings(self):
         # a real page switch: the picker is taken away, so its identical top-right button can never catch the click meant for Back
@@ -533,7 +557,7 @@ class App(tk.Tk):
         return bool(self.pipe and self.pipe.is_alive())
 
     def _auto_update(self):
-        if not self.state.get("auto_update", True) or self._busy():
+        if core.IS_WINDOWS or not self.state.get("auto_update", True) or self._busy():
             return
 
         def work():
@@ -620,6 +644,9 @@ class App(tk.Tk):
                                  "•  Allow about an hour, and keep the phone plugged in.\n"
                                  "•  Skeuse starts through this computer after every restart: use “Boot my phone” here.")
         self.step_lbl.config(text="WELCOME")
+        if core.IS_WINDOWS:
+            self.sub_lbl.config(text="The Windows 11 interface is available. iPhone DFU restore and tethered boot require host tools built for macOS or Linux. See the README for the experimental WSL2 option; its USB access has not been verified for this phone.")
+            return
         if not (core.IS_MAC or core.IS_LINUX):
             self.sub_lbl.config(text="Skeuse Manager runs on macOS and Linux.")
             return
@@ -791,7 +818,7 @@ class App(tk.Tk):
         if self.logf:
             self.logf.close()
         self.log_path = os.path.join(core.LOG_DIR, datetime.datetime.now().strftime(kind + "-%Y%m%d-%H%M%S.log"))
-        self.logf = open(self.log_path, "a", buffering=1)
+        self.logf = open(self.log_path, "a", buffering=1, encoding="utf-8", errors="replace")
         self.flog(f"Skeuse Manager log ({kind}); {sys.platform}, Python {sys.version.split()[0]}")
 
     def flog(self, s):

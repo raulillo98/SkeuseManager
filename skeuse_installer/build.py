@@ -49,7 +49,9 @@ PURE = not core.IS_MAC or bool(os.environ.get("SKEUSE_PURE"))   # unpack/write t
 
 
 def can_build():
-    """(ok, reason). macOS uses hdiutil/asr; Linux unpacks and writes the images in Python (tools/hfsx.py, hfswriter.py, dmgio.py)."""
+    """(ok, reason). macOS uses hdiutil/asr; Linux uses the Python HFS tools."""
+    if core.IS_WINDOWS:
+        return False, "The firmware image builder is supported on macOS and Linux only."
     if not (core.IS_MAC or core.IS_LINUX):
         return False, "Building the iOS 6 image needs macOS or Linux."
     return True, ""

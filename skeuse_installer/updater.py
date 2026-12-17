@@ -44,6 +44,9 @@ def _get(url, timeout=20):
 def check():
     """None when up to date or offline, else {"version", "url", "sha256", "notes"}."""
     global last_error
+    if core.IS_WINDOWS:
+        last_error = None
+        return None  # the macOS/Linux tarball is not a Windows source release
     last_error = None
     try:
         rel = json.loads(_get(API))
@@ -73,6 +76,9 @@ def check():
 def check_skeuse(current_version=None):
     """Latest Skeuse OS release on GitHub, or None when up to date / offline."""
     global last_skeuse_error
+    if core.IS_WINDOWS:
+        last_skeuse_error = None
+        return None
     last_skeuse_error = None
     try:
         rel = json.loads(_get(SKEUSE_API))
@@ -96,6 +102,8 @@ def check_skeuse(current_version=None):
 
 def apply(info, progress=None, cancel=None):
     """Download, verify and copy the new files over this app's folder (data/ is kept)."""
+    if core.IS_WINDOWS:
+        raise StepError("Download and extract a Windows source ZIP to update the native Windows preview.")
     tmp = tempfile.mkdtemp(prefix="skeuse-update-")
     try:
         tar = core.download(info["url"], os.path.join(tmp, ASSET), "sha256", info["sha256"], progress, cancel)

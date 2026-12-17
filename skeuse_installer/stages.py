@@ -423,6 +423,7 @@ class Pipeline(threading.Thread):
         keys = [k for k, _, _ in STEPS]
         i = self.start_at
         try:
+            core.require_tethered_usb_support()
             self.ui.set_skipped(skipped(self.state) if i > 0 else set())
             while i < len(keys):
                 if keys[i] in skipped(self.state):
@@ -469,6 +470,7 @@ class BootOnly(Pipeline):
     def run(self):
         self.ui.begin_run("boot")
         try:
+            core.require_tethered_usb_support()
             c = self.ctx
             self.ui.headline("Starting Skeuse", "Booting the phone.")
             _ensure_tools(c)
@@ -504,6 +506,7 @@ class CheckKey(Pipeline):
     def run(self):
         self.ui.begin_run("check")
         try:
+            core.require_tethered_usb_support()
             c = self.ctx
             self.ui.headline("Checking the phone", "Reading its activation files.")
             _ensure_tools(c)
@@ -610,6 +613,7 @@ class DebugReport(Pipeline):
     def run(self):
         self.ui.begin_run("debug")
         try:
+            core.require_tethered_usb_support()
             c = self.ctx
             self.ui.headline("Collecting debug report", "Booting into the SSH ramdisk to gather logs (read-only).")
             _ensure_tools(c)
@@ -667,6 +671,7 @@ class UpdatePhone(Pipeline):
     def run(self):
         self.ui.begin_run("update")
         try:
+            core.require_tethered_usb_support()
             c = self.ctx
             ver = self.release_info["version"] if self.release_info else "latest"
             self.ui.headline("Updating Skeuse", f"Updating to {ver} without erasing your apps or data.")
