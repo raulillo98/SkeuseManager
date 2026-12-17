@@ -1,5 +1,6 @@
 """Launch the supported Linux app in WSL2 from the native Windows preview."""
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -17,9 +18,13 @@ _WSLG_PROBE = (
 
 _SYNC_AND_CHECK = r"""
 set -eu
-source_dir=$1
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
+  echo "Ubuntu did not provide a valid home directory. Open Ubuntu and finish its first-run setup, then try again."
+  exit 22
+fi
 dest="$HOME/SkeuseManager"
-mkdir -p "$dest"
+printf 'Using Ubuntu home: %s\n' "$HOME"
+mkdir -p -- "$dest"
 cp -a -- "$source_dir"/. "$dest"/
 find "$dest" -type f -name '*.sh' -exec chmod 755 {} +
 
@@ -144,6 +149,13 @@ def _stage_project(source, destination):
     shutil.copytree(source, destination, ignore=_stage_ignore)
 
 
+def _sync_script(linux_source):
+    # Keep the Windows-to-WSL path inside one shell command string. Passing it
+    # as a positional argument to `wsl.exe ... bash -lc` is parsed differently
+    # across WSL versions, especially when the temporary path contains spaces.
+    return "source_dir=" + shlex.quote(linux_source) + "\n" + _SYNC_AND_CHECK
+
+
 def launch(distro=None, source=None):
     """Sync the app into the distro's Linux filesystem and start its WSLg GUI."""
     if os.name != "nt":
@@ -170,10 +182,7 @@ def launch(distro=None, source=None):
         if not linux_source:
             raise StepError("WSL did not return a Linux path for the project folder.")
 
-        sync_command = [
-            wsl, "-d", selected, "--", "bash", "-lc", _SYNC_AND_CHECK,
-            "skeuse-manager", linux_source,
-        ]
+        sync_command = [wsl, "-d", selected, "--", "bash", "-lc", _sync_script(linux_source)]
         synced = _run(sync_command, timeout=180)
         if synced.returncode == 20:
             raise StepError(_output(synced))
