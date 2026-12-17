@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from . import core, restore, stages, updater
+from . import core, restore, stages, updater, wsl_bridge
 
 APP_NAME = "Skeuse Manager"
 BG, CARD, SIDE = "#f4f5f8", "#ffffff", "#1d2029"
@@ -314,14 +314,21 @@ class App(tk.Tk):
         pg = self.picker = self._full_page()
         self._top_bar(pg, "Settings", self._show_settings)
         self.platform_notice = None
+        self.wsl_btn = None
         if core.IS_WINDOWS:
             self.platform_notice = tk.Frame(pg, bg="#fff1dc", padx=16, pady=10)
             self.platform_notice.pack(fill="x", padx=40, pady=(18, 0))
+            notice_row = tk.Frame(self.platform_notice, bg="#fff1dc")
+            notice_row.pack(fill="x")
             tk.Label(
-                self.platform_notice,
-                text="Windows 11: the manager interface opens natively, and this build cannot restore or boot an iPhone. Setup on a supported Mac or Linux computer erases the phone's data. WSL2 USB access is experimental; see the Windows notes.",
-                font=_font(11), bg="#fff1dc", fg=INK, anchor="w", justify="left", wraplength=820,
-            ).pack(fill="x")
+                notice_row,
+                text="Native Windows opens the manager only. For phone operations, try the experimental Linux mode in WSL2. Setup on a supported system erases the phone's data.",
+                font=_font(11), bg="#fff1dc", fg=INK, anchor="w", justify="left", wraplength=560,
+            ).pack(side="left", fill="x", expand=True)
+            self.wsl_btn = ttk.Button(
+                notice_row, text="Launch WSL2 mode", style="Quiet.TButton", command=self._launch_wsl_mode,
+            )
+            self.wsl_btn.pack(side="right", padx=(12, 0))
         self.banner = tk.Frame(pg, bg="#e8f0fe", padx=16, pady=10)
         self.banner_lbl = tk.Label(self.banner, text="", font=_font(12), bg="#e8f0fe", fg=INK, anchor="w")
         self.banner_lbl.pack(side="left")
@@ -339,6 +346,45 @@ class App(tk.Tk):
         self._more_lbl = tk.Label(row, text="More iOS versions are planned.", font=_font(12), bg=BG, fg=MUTED, anchor="nw",
                                   justify="left")
         self._refresh_picker()
+
+    def _launch_wsl_mode(self):
+        if not self.confirm(
+            "Start the Linux version in WSL2?",
+            "This copies the current project into Ubuntu's Linux files at ~/SkeuseManager and opens its Linux app using WSLg. "
+            "Ubuntu and its required packages must already be installed. It does not connect a phone.\n\n"
+            "For USB, install usbipd-win and attach the phone to WSL manually. Its first bind requires an administrator "
+            "PowerShell, and the phone may need to be attached again when it changes USB mode. DFU and restore have not "
+            "been tested through WSL2. Setup on the phone erases its data.",
+            "Continue", "Cancel",
+        ):
+            return
+        if self.wsl_btn:
+            self.wsl_btn.config(state="disabled")
+        self.sub_lbl.config(text="Checking WSL2 and preparing the Linux copy…")
+
+        def work():
+            try:
+                wsl_bridge.launch()
+            except core.StepError as e:
+                self._post(self._wsl_launch_failed, str(e))
+            except Exception as e:  # noqa: BLE001 - display unexpected WSL startup errors
+                self._post(self._wsl_launch_failed, f"Could not start WSL2 mode ({e}).")
+            else:
+                self._post(self._wsl_launch_succeeded)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _wsl_launch_failed(self, message):
+        if self.wsl_btn:
+            self.wsl_btn.config(state="normal")
+        self.sub_lbl.config(text="WSL2 could not start. See the details below.")
+        self.flog("WSL2 launch failed: " + message)
+        self._dialog("Could not start WSL2 mode", message, [("OK", True, True)])
+
+    def _wsl_launch_succeeded(self):
+        if self.wsl_btn:
+            self.wsl_btn.config(state="normal")
+        self.sub_lbl.config(text="The Linux version is starting in WSLg. USB access remains experimental.")
 
     def _refresh_picker(self):
         self._ios7_card.pack_forget()

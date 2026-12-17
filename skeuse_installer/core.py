@@ -20,6 +20,10 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
+IS_WSL = IS_LINUX and (
+    bool(os.environ.get("WSL_DISTRO_NAME"))
+    or "microsoft" in platform.release().casefold()
+)
 
 
 def _data_dir():

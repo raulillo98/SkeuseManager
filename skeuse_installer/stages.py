@@ -50,6 +50,22 @@ IOS7_IPSW = os.path.join(DEV, "work", "ipsw", "SkeuSE_iPhoneSE_iOS7_14D27.ipsw")
 IOS7_DATA = os.path.join(DEV, "work", "ios7", "flash", "data.tar")
 
 
+def _handle_usb_permission(ui):
+    if core.IS_WSL:
+        ui.say("Configure WSL USB permissions", restore.udev_rule_instructions())
+        raise Cancelled()
+    if not ui.confirm(
+        "USB permission needed",
+        "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
+        "Your system will ask for your password.",
+        "Allow",
+    ):
+        raise Cancelled()
+    if not restore.install_udev_rule():
+        ui.say("USB permission not installed", restore.udev_rule_instructions())
+        raise Cancelled()
+
+
 def is_ios7(state):
     return state.get("ios") == "7"
 
@@ -437,16 +453,8 @@ class Pipeline(threading.Thread):
                     msg = str(e)
                     self.ui.log(f"STEP ERROR in {keys[i]}: {msg}\n{traceback.format_exc()}")
                     if msg == "USB_PERMISSION":
-                        if self.ui.confirm("USB permission needed",
-                                           "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
-                                           "Your system will ask for your password.", "Allow"):
-                            if not restore.install_udev_rule():
-                                self.ui.say("USB permission not installed",
-                                            "Could not install the udev rule automatically. Unplug and replug the phone, "
-                                            "or run:\n\nsudo sh -c 'echo '\''SUBSYSTEM==\"usb\", ATTR{idVendor}==\"05ac\", MODE=\"0666\", TAG+=\"uaccess\"'\'' "
-                                            "> /etc/udev/rules.d/39-skeuse-apple-dfu.rules && udevadm control --reload-rules && udevadm trigger'")
-                            continue
-                        raise Cancelled()
+                        _handle_usb_permission(self.ui)
+                        continue
                     if not self.ui.confirm("Something went wrong", msg, "Try again", cancel_label="Stop"):
                         raise Cancelled()
                     continue
@@ -481,12 +489,8 @@ class BootOnly(Pipeline):
                     break
                 except StepError as e:
                     if str(e) == "USB_PERMISSION":
-                        if self.ui.confirm("USB permission needed",
-                                           "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
-                                           "Your system will ask for your password.", "Allow"):
-                            restore.install_udev_rule()
-                            continue
-                        raise Cancelled()
+                        _handle_usb_permission(self.ui)
+                        continue
                     raise
             self.ui.set_subs(None, "done")
             self.ui.finished()
@@ -626,16 +630,8 @@ class DebugReport(Pipeline):
                     break
                 except StepError as e:
                     if str(e) == "USB_PERMISSION":
-                        if self.ui.confirm("USB permission needed",
-                                           "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
-                                           "Your system will ask for your password.", "Allow"):
-                            if not restore.install_udev_rule():
-                                self.ui.say("USB permission not installed",
-                                            "Could not install the udev rule automatically. Unplug and replug the phone, "
-                                            "or run:\n\nsudo sh -c 'echo '\''SUBSYSTEM==\"usb\", ATTR{idVendor}==\"05ac\", MODE=\"0666\", TAG+=\"uaccess\"'\'' "
-                                            "> /etc/udev/rules.d/39-skeuse-apple-dfu.rules && udevadm control --reload-rules && udevadm trigger'")
-                            continue
-                        raise Cancelled()
+                        _handle_usb_permission(self.ui)
+                        continue
                     raise
             phone_report = ""
             try:
@@ -683,12 +679,8 @@ class UpdatePhone(Pipeline):
                     break
                 except StepError as e:
                     if str(e) == "USB_PERMISSION":
-                        if self.ui.confirm("USB permission needed",
-                                           "Linux needs a one-time permission so this app can talk to the phone in DFU mode. "
-                                           "Your system will ask for your password.", "Allow"):
-                            restore.install_udev_rule()
-                            continue
-                        raise Cancelled()
+                        _handle_usb_permission(self.ui)
+                        continue
                     raise
             self.ui.set_subs(None, "done")
             self.ui.finished_update(installed_ver, booted=restore.boot_files_ready())

@@ -28,11 +28,29 @@ def has_udev_rule():
 
 def install_udev_rule():
     """Linux only: let the current user talk to Apple devices in DFU. Shows the system's own password dialog."""
+    if core.IS_WSL:
+        # WSLg does not guarantee a running polkit agent. Ask the user to run
+        # the one-time rule command in an Ubuntu terminal instead of retrying.
+        return False
     cmd = ("printf '%s' '" + UDEV_RULE.replace("'", "") + "' > /etc/udev/rules.d/39-skeuse-apple-dfu.rules"
            " && udevadm control --reload-rules && udevadm trigger")
     if core.which("pkexec"):
         return subprocess.run(["pkexec", "sh", "-c", cmd]).returncode == 0
     return False
+
+
+def udev_rule_instructions():
+    message = (
+        "Open Ubuntu and run this one-time command to allow your Linux user to access Apple DFU/Recovery USB:\n\n"
+        "sudo tee /etc/udev/rules.d/39-skeuse-apple-dfu.rules >/dev/null <<'EOF'\n"
+        "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"05ac\", MODE=\"0666\", TAG+=\"uaccess\"\n"
+        "EOF\n"
+        "sudo udevadm control --reload-rules\n"
+        "sudo udevadm trigger\n\n"
+    )
+    if core.IS_WSL:
+        return message + "Then attach the phone to WSL again with usbipd and retry. WSL may also need systemd/udev enabled."
+    return message.replace("Open Ubuntu and ", "Could not install the udev rule automatically. ")
 
 
 BOOT_DIR = os.path.join(core.DATA, "boot")
