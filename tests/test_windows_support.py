@@ -211,6 +211,43 @@ class StartupTests(unittest.TestCase):
 
 
 class WslLauncherTests(unittest.TestCase):
+    def test_wsl_button_uses_a_direct_dialog_instead_of_waiting_on_the_ui_queue(self):
+        from skeuse_installer import gui
+
+        class FakeThread:
+            def __init__(self, target, daemon):
+                self.target = target
+                self.daemon = daemon
+                self.started = False
+
+            def start(self):
+                self.started = True
+
+        app = type("FakeApp", (), {})()
+        app._dialog = mock.Mock(return_value=True)
+        app.confirm = mock.Mock(side_effect=AssertionError("confirm() would block Tk's UI thread"))
+        app.wsl_btn = mock.Mock()
+        app.sub_lbl = mock.Mock()
+        app._post = mock.Mock()
+        app.flog = mock.Mock()
+        threads = []
+
+        def make_thread(target, daemon):
+            thread = FakeThread(target, daemon)
+            threads.append(thread)
+            return thread
+
+        with mock.patch.object(gui.threading, "Thread", side_effect=make_thread):
+            gui.App._launch_wsl_mode(app)
+
+        app._dialog.assert_called_once()
+        self.assertEqual(app._dialog.call_args.args[0], "Start the Linux version in WSL2?")
+        app.confirm.assert_not_called()
+        app.wsl_btn.config.assert_called_once_with(state="disabled")
+        app.sub_lbl.config.assert_called_once_with(text="Checking WSL2 and preparing the Linux copy…")
+        self.assertEqual(len(threads), 1)
+        self.assertTrue(threads[0].started)
+
     def test_wsl_usb_permission_error_shows_manual_steps_and_stops_retry_loop(self):
         from skeuse_installer import stages
 
