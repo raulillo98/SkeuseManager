@@ -7,6 +7,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def main():
+    if "--wsl" in sys.argv[1:]:  # use the Linux phone-operation flow from a Windows checkout
+        from skeuse_installer import core, wsl_bridge
+        try:
+            wsl_bridge.launch()
+        except core.StepError as e:
+            print(f"Could not start Skeuse Manager in WSL2: {e}", file=sys.stderr)
+            return 1
+        print("Skeuse Manager is starting in WSL2/WSLg.")
+        return 0
     if "--check" in sys.argv[1:]:  # offline startup smoke check; never connects to a phone
         try:
             import tkinter

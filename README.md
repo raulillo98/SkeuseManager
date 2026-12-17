@@ -42,26 +42,21 @@ Keep the extracted program folder writable if you want to use its in-app updater
 
 ### WSL2 option (experimental)
 
-WSL2 can run the Linux version of the tools. It is an experiment for this project, not verified support for the iPhone SE restore flow.
+The native Windows build cannot restore or tether-boot an iPhone. The Windows app can now start its Linux counterpart in Ubuntu through WSLg; Microsoft supports Linux GUI apps through WSLg on WSL2. This gives Windows users the Linux host-tool flow, but this project's iPhone USB/DFU flow is still experimental and has not been verified with a real phone.
 
-1. Install WSL2 with Ubuntu and update its kernel: `wsl --install -d Ubuntu`, then `wsl --update`.
-2. Install Microsoft's [usbipd-win](https://learn.microsoft.com/windows/wsl/connect-usb), for example with `winget install --interactive --exact dorssel.usbipd-win`.
-3. Extract the Windows ZIP within Ubuntu's Linux filesystem. If Windows extracted it to Downloads, replace `<Windows-user>` below with your Windows account folder name, copy the folder into Ubuntu, then install the Linux host utilities and run the launcher:
+1. Install WSL2 with Ubuntu and update it: `wsl --install -d Ubuntu`, then `wsl --update`. Finish Ubuntu's first-run setup.
+2. In Ubuntu, install the Linux GUI, USB, and host-tool requirements:
 
    ```bash
-   mkdir -p ~/SkeuseManager
-   cp -R "/mnt/c/Users/<Windows-user>/Downloads/SkeuseManager-Windows-x64/." ~/SkeuseManager/
-   cd ~/SkeuseManager
    sudo apt update
-   sudo apt install -y curl git xxd zip unzip openssh-client usbmuxd usbutils
-   bash ./launch.sh
+   sudo apt install -y python3 python3-tk curl git xxd zip unzip openssh-client usbmuxd usbutils
    ```
 
-   Keep the working copy in Ubuntu's Linux filesystem instead of `/mnt/c`; Linux executable permissions and downloaded tools work more reliably there.
-4. With the phone in DFU mode, open an elevated Windows PowerShell for `usbipd list` and `usbipd bind --busid <busid>`. In a regular PowerShell, attach it with `usbipd attach --wsl --busid <busid>`. Then check that Ubuntu can see it with `lsusb`. Microsoft requires administrator rights for the initial bind; the attach command can run as a normal user.
-5. The phone disconnects and re-enumerates during restore and boot. USB/IP may need another attach after a mode change. While attached to WSL, Windows cannot use the phone. The device may need Linux udev permissions and `usbmuxd`.
+3. From the extracted Windows project folder, run `launch_windows.bat --wsl`, or use **Launch WSL2 mode** in the native manager. The launcher checks WSL2 and WSLg, copies the project into `~/SkeuseManager` on Ubuntu's Linux filesystem, checks the required programs, and opens the Linux app. Re-running it updates the program files and keeps the existing WSL data/download folder. If packages are missing, it prints the Ubuntu install command.
+4. Install Microsoft's [usbipd-win](https://learn.microsoft.com/windows/wsl/connect-usb), for example with `winget install --interactive --exact dorssel.usbipd-win`. With the phone in DFU mode, open an elevated Windows PowerShell for `usbipd list` and `usbipd bind --busid <busid>`. The initial bind needs administrator rights; attach it from a regular PowerShell with `usbipd attach --wsl --busid <busid>`. Check the Ubuntu side with `lsusb`.
+5. USB/IP may need another attach after the phone changes USB mode. While attached to WSL, Windows cannot use the phone. WSL may need systemd/udev enabled and a one-time Linux udev rule; if permissions are missing, the app shows the commands instead of looping on the failed attempt.
 
-USB/IP forwarding does not guarantee that DFU, exploit timing, restore, or reconnects will work with this phone and these tools. If any stage fails, use a supported macOS or Linux computer. No real device was used to verify this Windows/WSL2 path.
+USB/IP forwarding does not guarantee that DFU, exploit timing, restore, or reconnects will work with this phone and these tools. If any stage fails, use a supported macOS or Linux computer. The WSL2 route has not been verified with a real device; a first-time phone setup erases its data.
 
 ## What gets downloaded
 
