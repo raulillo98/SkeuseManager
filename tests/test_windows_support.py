@@ -1,3 +1,4 @@
+import base64
 import io
 import hashlib
 import os
@@ -216,7 +217,14 @@ class WslLauncherTests(unittest.TestCase):
         linux_source = "/mnt/c/Users/Alex O'Neil/Skeuse Manager/source"
         script = wsl_bridge._sync_script(linux_source)
         self.assertEqual(script.splitlines()[0], "source_dir=" + shlex.quote(linux_source))
-        self.assertIn('mkdir -p -- "$dest"', script)
+        self.assertIn('mkdir -pv -- "$project_dir"', script)
+
+    def test_wsl_bootstrap_base64_preserves_the_exact_script(self):
+        linux_source = "/mnt/c/Users/Alex O'Neil/Skeuse Manager/source"
+        bootstrap = wsl_bridge._sync_bootstrap(linux_source)
+        encoded = bootstrap.removeprefix("printf %s ").removesuffix(" | base64 -d | bash -s")
+        self.assertTrue(encoded)
+        self.assertEqual(base64.b64decode(encoded).decode("utf-8"), wsl_bridge._sync_script(linux_source))
 
     def test_wsl_button_uses_a_direct_dialog_instead_of_waiting_on_the_ui_queue(self):
         from skeuse_installer import gui
@@ -312,9 +320,12 @@ class WslLauncherTests(unittest.TestCase):
 
             self.assertEqual(run.call_count, 4)
             sync_command = run.call_args_list[3].args[0]
-            sync_script = sync_command[sync_command.index("-lc") + 1]
+            bootstrap = sync_command[sync_command.index("-c") + 1]
+            encoded = bootstrap.removeprefix("printf %s ").removesuffix(" | base64 -d | bash -s")
+            sync_script = base64.b64decode(encoded).decode("utf-8")
             self.assertEqual(len(sync_command), 7)
             self.assertEqual(sync_script.splitlines()[0], "source_dir=" + shlex.quote(linux_source))
+            self.assertIn('mkdir -pv -- "$project_dir"', sync_script)
             self.assertIn("cp -a -- \"$source_dir\"/.", sync_script)
             self.assertEqual(popen.call_args.args[0][-3:], ["bash", "-lc", wsl_bridge._LAUNCH_LINUX_APP])
 
