@@ -348,14 +348,17 @@ class App(tk.Tk):
         self._refresh_picker()
 
     def _launch_wsl_mode(self):
-        if not self.confirm(
+        # This handler runs on Tk's UI thread. `confirm()` uses `_ask()`, which
+        # waits for `_pump()` on that same thread and deadlocks here. Show the
+        # modal directly so Tk can continue processing its nested event loop.
+        if not self._dialog(
             "Start the Linux version in WSL2?",
             "This copies the current project into Ubuntu's Linux files at ~/SkeuseManager and opens its Linux app using WSLg. "
             "Ubuntu and its required packages must already be installed. It does not connect a phone.\n\n"
             "For USB, install usbipd-win and attach the phone to WSL manually. Its first bind requires an administrator "
             "PowerShell, and the phone may need to be attached again when it changes USB mode. DFU and restore have not "
             "been tested through WSL2. Setup on the phone erases its data.",
-            "Continue", "Cancel",
+            [("Cancel", False, False), ("Continue", True, True)],
         ):
             return
         if self.wsl_btn:
