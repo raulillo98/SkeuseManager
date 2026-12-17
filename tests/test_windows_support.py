@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -211,6 +212,12 @@ class StartupTests(unittest.TestCase):
 
 
 class WslLauncherTests(unittest.TestCase):
+    def test_wsl_sync_script_quotes_paths_with_spaces_and_apostrophes(self):
+        linux_source = "/mnt/c/Users/Alex O'Neil/Skeuse Manager/source"
+        script = wsl_bridge._sync_script(linux_source)
+        self.assertEqual(script.splitlines()[0], "source_dir=" + shlex.quote(linux_source))
+        self.assertIn('mkdir -p -- "$dest"', script)
+
     def test_wsl_button_uses_a_direct_dialog_instead_of_waiting_on_the_ui_queue(self):
         from skeuse_installer import gui
 
@@ -285,7 +292,7 @@ class WslLauncherTests(unittest.TestCase):
                 self.assertFalse((destination / folder).exists())
 
     @unittest.skipUnless(os.name == "nt", "WSL launch simulation runs on Windows")
-    def test_wsl_launch_checks_wslg_and_passes_spaced_paths_as_arguments(self):
+    def test_wsl_launch_quotes_spaced_path_in_the_shell_script(self):
         with tempfile.TemporaryDirectory(prefix="Skeuse Project ") as temp:
             source = Path(temp, "Manager Source")
             source.mkdir()
@@ -305,9 +312,10 @@ class WslLauncherTests(unittest.TestCase):
 
             self.assertEqual(run.call_count, 4)
             sync_command = run.call_args_list[3].args[0]
-            self.assertEqual(sync_command[-1], linux_source)
-            self.assertIn("source_dir=$1", sync_command[sync_command.index("-lc") + 1])
-            self.assertIn("cp -a -- \"$source_dir\"/.", sync_command[sync_command.index("-lc") + 1])
+            sync_script = sync_command[sync_command.index("-lc") + 1]
+            self.assertEqual(len(sync_command), 7)
+            self.assertEqual(sync_script.splitlines()[0], "source_dir=" + shlex.quote(linux_source))
+            self.assertIn("cp -a -- \"$source_dir\"/.", sync_script)
             self.assertEqual(popen.call_args.args[0][-3:], ["bash", "-lc", wsl_bridge._LAUNCH_LINUX_APP])
 
     @unittest.skipUnless(os.name == "nt", "WSL launch simulation runs on Windows")
