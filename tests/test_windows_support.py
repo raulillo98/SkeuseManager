@@ -2,6 +2,7 @@ import io
 import hashlib
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from skeuse_installer import core, updater  # noqa: E402
+from skeuse_installer import core, updater, wsl_bridge  # noqa: E402
 
 
 class WindowsPathTests(unittest.TestCase):
@@ -119,6 +120,13 @@ class ProcessTests(unittest.TestCase):
             with self.assertRaisesRegex(core.StepError, "tethered-boot operations need a host toolchain that is unavailable"):
                 core.require_tethered_usb_support()
 
+    def test_wsl_does_not_try_to_open_a_polkit_password_prompt(self):
+        from skeuse_installer import restore
+        with mock.patch.object(core, "IS_WSL", True), mock.patch.object(core, "which") as which:
+            self.assertFalse(restore.install_udev_rule())
+        which.assert_not_called()
+        self.assertIn("sudo tee /etc/udev/rules.d/39-skeuse-apple-dfu.rules", restore.udev_rule_instructions())
+
     def test_windows_updater_does_not_apply_the_macos_linux_tarball(self):
         with mock.patch.object(core, "IS_WINDOWS", True):
             self.assertIsNone(updater.check())
@@ -167,6 +175,7 @@ class StartupTests(unittest.TestCase):
                 self.assertIn("launch_windows.bat", names)
                 self.assertIn("launch_windows.ps1", names)
                 self.assertIn("skeuse_installer/core.py", names)
+                self.assertIn("skeuse_installer/wsl_bridge.py", names)
                 self.assertIn("LICENSE", names)
                 self.assertFalse(any(name.startswith("Skeuse Manager.app/") for name in names))
                 launch = archive.getinfo("launch.sh")
@@ -187,6 +196,115 @@ class StartupTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Skeuse Manager startup OK", result.stdout)
+
+    @unittest.skipUnless(os.name == "nt", "Windows WSL command routing check runs on Windows")
+    def test_wsl_command_starts_the_bridge_without_opening_native_gui(self):
+        script = runpy.run_path(str(ROOT / "skeuse_installer.py"), run_name="skeuse_manager_test")
+        old_argv = sys.argv
+        try:
+            sys.argv = [str(ROOT / "skeuse_installer.py"), "--wsl"]
+            with mock.patch.object(wsl_bridge, "launch") as launch:
+                self.assertEqual(script["main"](), 0)
+            launch.assert_called_once_with()
+        finally:
+            sys.argv = old_argv
+
+
+class WslLauncherTests(unittest.TestCase):
+    def test_wsl_usb_permission_error_shows_manual_steps_and_stops_retry_loop(self):
+        from skeuse_installer import stages
+
+        class FakeUI:
+            def __init__(self):
+                self.messages = []
+
+            def say(self, title, text):
+                self.messages.append((title, text))
+
+        ui = FakeUI()
+        with mock.patch.object(core, "IS_WSL", True):
+            with self.assertRaises(core.Cancelled):
+                stages._handle_usb_permission(ui)
+        self.assertEqual(ui.messages[0][0], "Configure WSL USB permissions")
+        self.assertIn("sudo udevadm trigger", ui.messages[0][1])
+
+    def test_decodes_utf16_wsl_distribution_list(self):
+        self.assertEqual(wsl_bridge._decode_cli("Ubuntu\r\nDebian\r\n".encode("utf-16le")), "Ubuntu\r\nDebian\r\n")
+
+    def test_staged_copy_omits_git_user_data_and_build_outputs(self):
+        with tempfile.TemporaryDirectory(prefix="Skeuse WSL stage ") as temp:
+            source = Path(temp, "source")
+            source.mkdir()
+            (source / "launch.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            for folder in (".git", "data", "dist", "work", "Skeuse Manager.app", "skeuse_installer"):
+                (source / folder).mkdir()
+                (source / folder / "marker.txt").write_text(folder, encoding="utf-8")
+            (source / "skeuse_installer" / "app.py").write_text("print('ok')", encoding="utf-8")
+            destination = Path(temp, "staged")
+            wsl_bridge._stage_project(str(source), str(destination))
+            self.assertTrue((destination / "launch.sh").is_file())
+            self.assertTrue((destination / "skeuse_installer" / "app.py").is_file())
+            for folder in (".git", "data", "dist", "work", "Skeuse Manager.app"):
+                self.assertFalse((destination / folder).exists())
+
+    @unittest.skipUnless(os.name == "nt", "WSL launch simulation runs on Windows")
+    def test_wsl_launch_checks_wslg_and_passes_spaced_paths_as_arguments(self):
+        with tempfile.TemporaryDirectory(prefix="Skeuse Project ") as temp:
+            source = Path(temp, "Manager Source")
+            source.mkdir()
+            (source / "launch.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            linux_source = "/mnt/c/Temp/Skeuse Manager WSL/source"
+            calls = [
+                subprocess.CompletedProcess([], 0, "Ubuntu\r\n".encode("utf-16le"), b""),
+                subprocess.CompletedProcess([], 0, b"KERNEL=5.15.0-microsoft-standard-WSL2\nDISPLAY=:0\nWAYLAND_DISPLAY=wayland-0\n", b""),
+                subprocess.CompletedProcess([], 0, (linux_source + "\n").encode(), b""),
+                subprocess.CompletedProcess([], 0, b"SKEUSE_WSL_READY\n", b""),
+            ]
+            with mock.patch.object(wsl_bridge.core, "APP_DIR", str(source)), \
+                 mock.patch.object(wsl_bridge.shutil, "which", return_value="wsl.exe"), \
+                 mock.patch.object(wsl_bridge.subprocess, "run", side_effect=calls) as run, \
+                 mock.patch.object(wsl_bridge.subprocess, "Popen") as popen:
+                wsl_bridge.launch()
+
+            self.assertEqual(run.call_count, 4)
+            sync_command = run.call_args_list[3].args[0]
+            self.assertEqual(sync_command[-1], linux_source)
+            self.assertIn("source_dir=$1", sync_command[sync_command.index("-lc") + 1])
+            self.assertIn("cp -a -- \"$source_dir\"/.", sync_command[sync_command.index("-lc") + 1])
+            self.assertEqual(popen.call_args.args[0][-3:], ["bash", "-lc", wsl_bridge._LAUNCH_LINUX_APP])
+
+    @unittest.skipUnless(os.name == "nt", "WSL launch simulation runs on Windows")
+    def test_missing_ubuntu_tools_shows_install_command_and_does_not_launch(self):
+        with tempfile.TemporaryDirectory(prefix="Skeuse WSL missing tools ") as temp:
+            source = Path(temp, "source")
+            source.mkdir()
+            (source / "launch.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            results = [
+                subprocess.CompletedProcess([], 0, "Ubuntu\r\n".encode("utf-16le"), b""),
+                subprocess.CompletedProcess([], 0, b"KERNEL=5.15.0-microsoft-standard-WSL2\nDISPLAY=:0\n", b""),
+                subprocess.CompletedProcess([], 0, b"/mnt/c/Skeuse/source\n", b""),
+                subprocess.CompletedProcess([], 20, b"Run in Ubuntu: sudo apt update && sudo apt install -y python3-tk usbmuxd\n", b""),
+            ]
+            with mock.patch.object(wsl_bridge.core, "APP_DIR", str(source)), \
+                 mock.patch.object(wsl_bridge.shutil, "which", return_value="wsl.exe"), \
+                 mock.patch.object(wsl_bridge.subprocess, "run", side_effect=results), \
+                 mock.patch.object(wsl_bridge.subprocess, "Popen") as popen:
+                with self.assertRaisesRegex(core.StepError, "sudo apt update"):
+                    wsl_bridge.launch()
+            popen.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "WSL launch simulation runs on Windows")
+    def test_wsl1_is_rejected_before_copy_or_launch(self):
+        results = [
+            subprocess.CompletedProcess([], 0, "Ubuntu\r\n".encode("utf-16le"), b""),
+            subprocess.CompletedProcess([], 0, b"KERNEL=5.10.16.3-microsoft-standard\nDISPLAY=:0\n", b""),
+        ]
+        with mock.patch.object(wsl_bridge.shutil, "which", return_value="wsl.exe"), \
+             mock.patch.object(wsl_bridge.subprocess, "run", side_effect=results), \
+             mock.patch.object(wsl_bridge.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(core.StepError, "not running on WSL2"):
+                wsl_bridge.launch()
+        popen.assert_not_called()
 
 
 if __name__ == "__main__":
