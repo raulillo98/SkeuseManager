@@ -1,4 +1,5 @@
 """Launch the supported Linux app in WSL2 from the native Windows preview."""
+import base64
 import os
 import shlex
 import shutil
@@ -22,11 +23,12 @@ if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
   echo "Ubuntu did not provide a valid home directory. Open Ubuntu and finish its first-run setup, then try again."
   exit 22
 fi
-dest="$HOME/SkeuseManager"
-printf 'Using Ubuntu home: %s\n' "$HOME"
-mkdir -p -- "$dest"
-cp -a -- "$source_dir"/. "$dest"/
-find "$dest" -type f -name '*.sh' -exec chmod 755 {} +
+project_dir="${HOME%/}/SkeuseManager"
+printf 'Using Ubuntu home: <%s>\n' "$HOME"
+printf 'Creating project folder: <%s>\n' "$project_dir"
+mkdir -pv -- "$project_dir"
+cp -a -- "$source_dir"/. "$project_dir"/
+find "$project_dir" -type f -name '*.sh' -exec chmod 755 {} +
 
 . /etc/os-release
 case "${ID:-}" in
@@ -150,10 +152,16 @@ def _stage_project(source, destination):
 
 
 def _sync_script(linux_source):
-    # Keep the Windows-to-WSL path inside one shell command string. Passing it
-    # as a positional argument to `wsl.exe ... bash -lc` is parsed differently
-    # across WSL versions, especially when the temporary path contains spaces.
+    # Keep the Linux path shell-quoted within the script itself.
     return "source_dir=" + shlex.quote(linux_source) + "\n" + _SYNC_AND_CHECK
+
+
+def _sync_bootstrap(linux_source):
+    # WSL's Windows command-line parser can alter nested quotes in a multiline
+    # `bash -c` argument. Base64 keeps that argument to a simple ASCII command;
+    # bash then receives the exact script and path after decoding it.
+    encoded = base64.b64encode(_sync_script(linux_source).encode("utf-8")).decode("ascii")
+    return f"printf %s {encoded} | base64 -d | bash -s"
 
 
 def launch(distro=None, source=None):
@@ -182,7 +190,7 @@ def launch(distro=None, source=None):
         if not linux_source:
             raise StepError("WSL did not return a Linux path for the project folder.")
 
-        sync_command = [wsl, "-d", selected, "--", "bash", "-lc", _sync_script(linux_source)]
+        sync_command = [wsl, "-d", selected, "--", "bash", "-c", _sync_bootstrap(linux_source)]
         synced = _run(sync_command, timeout=180)
         if synced.returncode == 20:
             raise StepError(_output(synced))
